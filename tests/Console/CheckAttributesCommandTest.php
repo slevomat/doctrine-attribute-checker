@@ -19,6 +19,8 @@ use Symfony\Component\Console\Tester\CommandTester;
 use Webmozart\Assert\Assert;
 use function array_values;
 use function dirname;
+use function preg_quote;
+use function putenv;
 use function realpath;
 use function sprintf;
 use function sys_get_temp_dir;
@@ -75,6 +77,90 @@ class CheckAttributesCommandTest extends TestCase
 		self::assertSame(Command::FAILURE, $status);
 		self::assertStringContainsString('identifier.quoting', $tester->getDisplay());
 		self::assertStringContainsString('[ERROR] Found 1 error in 1 entity, 1 fixable with --fix.', $tester->getDisplay());
+	}
+
+	public function testReportsViolationsInTeamCityFormat(): void
+	{
+		$configurationFile = $this->writeConfiguration(self::CONFIGURATION);
+		$tester = $this->createTester();
+
+		$status = $tester->execute(['--configuration' => $configurationFile, '--error-format' => 'teamcity']);
+
+		self::assertSame(Command::FAILURE, $status);
+		self::assertMatchesRegularExpression(
+			'~^'
+			. preg_quote("##teamcity[inspectionType id='identifier.quoting' name='identifier.quoting' category='Doctrine attributes' description='identifier.quoting']\n", '~')
+			. preg_quote("##teamcity[inspection typeId='identifier.quoting' message='", '~')
+			. "[^\n]+ \\(fixable with --fix\\)' file='[^']+/DoctrineAttributeCheckerEntities\\.php' line='\\d+' SEVERITY='ERROR'\\]\n$~",
+			$tester->getDisplay(),
+		);
+	}
+
+	public function testReportsUnmatchedBaselineEntryInTeamCityFormat(): void
+	{
+		$configurationFile = $this->writeConfiguration(<<<'NEON'
+			ignoreErrors:
+				-
+					rule: table.name
+					target: App\Missing
+					path: app/Missing.php
+					message: "Table.name [must] be 'explicit'."
+			NEON);
+		$tester = $this->createTester();
+
+		$status = $tester->execute(['--configuration' => $configurationFile, '--error-format' => 'teamcity']);
+
+		self::assertSame(Command::FAILURE, $status);
+		self::assertStringContainsString(
+			"##teamcity[inspection typeId='baseline.unmatched' message='Baseline entry of rule table.name for App\\Missing was not matched: Table.name |[must|] be |'explicit|'.' file='app/Missing.php' SEVERITY='ERROR']",
+			$tester->getDisplay(),
+		);
+	}
+
+	public function testTeamCityFormatWithoutErrorsPrintsNothing(): void
+	{
+		$tester = $this->createTester();
+		$tester->execute([
+			'--configuration' => $this->writeConfiguration(self::CONFIGURATION),
+			'--generate-baseline' => true,
+		]);
+		$configurationFile = $this->writeConfiguration(sprintf(
+			"includes:\n\t- build/baseline.neon\n\n%s",
+			self::CONFIGURATION,
+		));
+
+		$status = $tester->execute(['--configuration' => $configurationFile, '--error-format' => 'teamcity']);
+
+		self::assertSame(Command::SUCCESS, $status, $tester->getDisplay());
+		self::assertSame('', $tester->getDisplay());
+	}
+
+	public function testTableFormatAddsTeamCityInspectionsInTeamCity(): void
+	{
+		$configurationFile = $this->writeConfiguration(self::CONFIGURATION);
+		$tester = $this->createTester();
+
+		putenv('TEAMCITY_VERSION=2025.11');
+		try {
+			$status = $tester->execute(['--configuration' => $configurationFile]);
+		} finally {
+			putenv('TEAMCITY_VERSION');
+		}
+
+		self::assertSame(Command::FAILURE, $status);
+		self::assertStringContainsString("##teamcity[inspection typeId='identifier.quoting'", $tester->getDisplay());
+		self::assertStringContainsString('[ERROR] Found 1 error in 1 entity, 1 fixable with --fix.', $tester->getDisplay());
+	}
+
+	public function testUnknownErrorFormatIsRejected(): void
+	{
+		$configurationFile = $this->writeConfiguration(self::CONFIGURATION);
+		$tester = $this->createTester();
+
+		$status = $tester->execute(['--configuration' => $configurationFile, '--error-format' => 'json']);
+
+		self::assertSame(Command::INVALID, $status);
+		self::assertStringContainsString('Unknown error format "json"', $tester->getDisplay());
 	}
 
 	public function testGeneratedBaselineIgnoresCurrentViolations(): void
