@@ -103,6 +103,7 @@ vendor/bin/doctrine-attribute-checker --fix --db --strict # also synchronize att
 vendor/bin/doctrine-attribute-checker --db --generate-baseline            # write the configured baseline file
 vendor/bin/doctrine-attribute-checker --db --generate-baseline=other.neon # write a baseline to another file
 vendor/bin/doctrine-attribute-checker --configuration=path/to/config.neon
+vendor/bin/doctrine-attribute-checker --error-format=teamcity # report errors as TeamCity inspections
 ```
 
 `--generate-baseline` runs a full check and writes all current violations to the baseline file.
@@ -112,6 +113,11 @@ with `--fix` or file arguments.
 Baseline entries that no longer match any violation are reported as errors. With file arguments, only entries
 whose `path` belongs to one of the inspected files are checked. Entries of `database.*` rules are checked only
 with `--db` and entries of strict database rules only with `--db --strict`.
+
+`--error-format=teamcity` prints only [TeamCity service messages](https://www.jetbrains.com/help/teamcity/service-messages.html#Reporting+Inspections):
+every violation is an inspection whose type is its rule, unmatched baseline entries are inspections of type
+`baseline.unmatched`. Like PHPStan, the default `table` format adds these messages automatically when it runs
+in TeamCity (the `TEAMCITY_VERSION` environment variable is set).
 
 ## Configuration
 

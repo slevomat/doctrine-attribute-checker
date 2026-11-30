@@ -31,6 +31,7 @@ use function array_values;
 use function count;
 use function explode;
 use function getcwd;
+use function getenv;
 use function in_array;
 use function realpath;
 use function sprintf;
@@ -45,6 +46,10 @@ final class CheckAttributesCommand extends Command
 {
 
 	private const string DEFAULT_BASELINE_FILE = 'doctrine-attributes-baseline.neon';
+
+	private const string ERROR_FORMAT_TABLE = 'table';
+
+	private const string ERROR_FORMAT_TEAMCITY = 'teamcity';
 
 	/**
 	 * Without an entity manager, it is loaded by the entityManagerLoader file from the configuration
@@ -79,8 +84,16 @@ final class CheckAttributesCommand extends Command
 		?string $configuration = null,
 		#[Option(description: 'Write all current violations to the baseline file (default: the configured baseline).')]
 		string|bool $generateBaseline = false,
+		#[Option(description: 'Output format: table (adds TeamCity inspections when run in TeamCity) or teamcity.')]
+		string $errorFormat = self::ERROR_FORMAT_TABLE,
 	): int
 	{
+		if (!in_array($errorFormat, [self::ERROR_FORMAT_TABLE, self::ERROR_FORMAT_TEAMCITY], true)) {
+			$output->writeln(sprintf('<error>Unknown error format "%s", use table or teamcity.</error>', $errorFormat));
+
+			return self::INVALID;
+		}
+
 		$config = $this->configurationLoader->load($configuration);
 		$environment = $this->createEnvironment($config);
 		$entityManager = $environment->entityManager;
@@ -129,8 +142,9 @@ final class CheckAttributesCommand extends Command
 		);
 		$violations = [];
 		$changedFiles = [];
-		$progressBar = new ProgressBar($output, count($selectedFiles));
-		$progressBar->start();
+		// The progress bar would break service messages of TeamCity.
+		$progressBar = $errorFormat === self::ERROR_FORMAT_TABLE ? new ProgressBar($output, count($selectedFiles)) : null;
+		$progressBar?->start();
 
 		foreach ($selectedFiles as $file) {
 			$source = FileSystem::read($file);
@@ -142,11 +156,13 @@ final class CheckAttributesCommand extends Command
 			}
 
 			array_push($violations, ...$result['violations']);
-			$progressBar->advance();
+			$progressBar?->advance();
 		}
 
-		$progressBar->finish();
-		$output->writeln('');
+		if ($progressBar !== null) {
+			$progressBar->finish();
+			$output->writeln('');
+		}
 
 		if ($generateBaseline !== false) {
 			return $this->generateBaseline($output, $config, $generateBaseline, $violations);
@@ -174,6 +190,19 @@ final class CheckAttributesCommand extends Command
 			static fn (Violation $a, Violation $b): int => [$a->file, $a->line, $a->rule]
 				<=> [$b->file, $b->line, $b->rule],
 		);
+
+		$hasErrors = $violations !== [] || $unmatchedBaselineEntries !== [];
+		if ($hasErrors && ($errorFormat === self::ERROR_FORMAT_TEAMCITY || getenv('TEAMCITY_VERSION') !== false)) {
+			$output->write(
+				(new TeamCityErrorFormatter())->format($config->rootDirectory, $violations, $unmatchedBaselineEntries, $fix),
+				false,
+				OutputInterface::OUTPUT_RAW,
+			);
+		}
+
+		if ($errorFormat === self::ERROR_FORMAT_TEAMCITY) {
+			return $hasErrors ? self::FAILURE : self::SUCCESS;
+		}
 
 		foreach ($changedFiles as $file) {
 			$output->writeln(sprintf('<info>Fixed %s.</info>', $this->displayPath($file)));
@@ -226,7 +255,7 @@ final class CheckAttributesCommand extends Command
 			$table->render();
 		}
 
-		if ($violations !== [] || $unmatchedBaselineEntries !== []) {
+		if ($hasErrors) {
 			if ($violations !== []) {
 				$entityCount = count($violationsByEntity);
 				$fixableSummary = !$fix && $fixableViolationCount > 0
